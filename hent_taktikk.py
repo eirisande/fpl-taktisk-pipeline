@@ -2,7 +2,7 @@ import time
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
-print("Starter Chromium og henter Premier League-data fra FotMob...")
+print("Starter Chromium og åpner FotMob...")
 
 lag_stats = {}
 
@@ -45,8 +45,6 @@ with sync_playwright() as p:
         user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     )
     page = context.new_page()
-
-    # Blokker bilder, fonter og video for lynrask innlasting
     page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4}", lambda route: route.abort())
 
     league_data = {}
@@ -59,11 +57,9 @@ with sync_playwright() as p:
                 pass
 
     page.on("response", handle_response)
-    
-    # Bruk domcontentloaded i stedet for networkidle for å unngå timeout på annonser
+    print("Laster Premier League-oversikt...")
     page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="domcontentloaded", timeout=30000)
-    
-    # Vent inntil ligadataene er fanget opp (maks 15 sek)
+
     for _ in range(30):
         if league_data:
             break
@@ -71,39 +67,31 @@ with sync_playwright() as p:
 
     page.remove_listener("response", handle_response)
 
+    if not league_data:
+        print("FEIL: Fikk ikke fanget opp ligadata fra FotMob.")
+        browser.close()
+        exit(1)
+
     all_matches = league_data.get("fixtures", {}).get("allMatches", [])
     if not all_matches:
         all_matches = league_data.get("matches", {}).get("allMatches", [])
 
     finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
-    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
+    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer raskt...")
 
+    # Bruk nettleserens egen fetch() inne på FotMob-siden for å slippe å laste nye sider
     for idx, match in enumerate(finished_matches):
         match_id = match["id"]
-        page_url = match.get("pageUrl", "")
-        if not page_url:
-            continue
-
-        match_json = {}
-
-        def handle_match(response):
-            if "api/data/matchDetails" in response.url and str(match_id) in response.url and response.status == 200:
-                try:
-                    match_json.update(response.json())
-                except Exception:
-                    pass
-
-        page.on("response", handle_match)
-        try:
-            page.goto(f"https://www.fotmob.com{page_url}", wait_until="domcontentloaded", timeout=15000)
-            for _ in range(20):
-                if match_json:
-                    break
-                page.wait_for_timeout(250)
-        except Exception as e:
-            print(f"Hoppet over kamp {match_id}: {e}")
-        finally:
-            page.remove_listener("response", handle_match)
+        
+        match_json = page.evaluate("""async (id) => {
+            try {
+                const res = await fetch('/api/data/matchDetails?matchId=' + id);
+                if (!res.ok) return null;
+                return await res.json();
+            } catch (e) {
+                return null;
+            }
+        }""", match_id)
 
         if not match_json:
             continue
@@ -129,7 +117,6 @@ with sync_playwright() as p:
         cross_h, cross_a = finn_stat(stats_all, "accurate_crosses")
         box_h, box_a = finn_stat(stats_all, "touches_opp_box")
 
-        # Oppdater hjemmelag
         lag_stats[h_lag]["Kamper"] += 1
         lag_stats[h_lag]["xG_Totalt"] += float(xg_h or 0)
         lag_stats[h_lag]["xGA_Totalt"] += float(xg_a or 0)
@@ -145,7 +132,6 @@ with sync_playwright() as p:
         lag_stats[h_lag]["Beroringer_IBoksen_For"] += int(box_h or 0)
         lag_stats[h_lag]["Beroringer_IBoksen_Imot"] += int(box_a or 0)
 
-        # Oppdater bortelag
         lag_stats[a_lag]["Kamper"] += 1
         lag_stats[a_lag]["xG_Totalt"] += float(xg_a or 0)
         lag_stats[a_lag]["xGA_Totalt"] += float(xg_h or 0)
@@ -161,8 +147,10 @@ with sync_playwright() as p:
         lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
 
-        if (idx + 1) % 20 == 0:
+        if (idx + 1) % 30 == 0:
             print(f"Behandlet {idx + 1} av {len(finished_matches)} kamper...")
+        
+        time.sleep(0.1)
 
     browser.close()
 
