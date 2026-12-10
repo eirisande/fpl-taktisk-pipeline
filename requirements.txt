@@ -1,2 +1,2 @@
-soccerdata
+curl_cffi
 pandas
