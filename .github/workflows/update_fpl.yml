@@ -1,0 +1,38 @@
+name: Oppdater FPL Taktikk CSV
+
+on:
+  schedule:
+    - cron: '0 5 * * 2'  # Hver tirsdag kl. 06:00 norsk tid
+  workflow_dispatch:      # Manuell "Kjør nå"-knapp på GitHub
+
+permissions:
+  contents: write         # Gir GitHub Actions lov til å lagre CSV-filene i repoet
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Hent kode fra repo
+        uses: actions/checkout@v4
+
+      - name: Sett opp Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installer pakker
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Kjør Python-skript
+        run: python hent_taktikk.py
+
+      - name: Lagre oppdaterte CSV-filer i repoet
+        run: |
+          git config --local user.email "actions@github.com"
+          git config --local user.name "GitHub Action"
+          git add understat_situasjoner.csv fbref_spillestil.csv
+          git commit -m "Oppdatert FPL taktiske data" || exit 0
+          git push
