@@ -28,7 +28,7 @@ jobs:
           playwright install chromium
 
       - name: Kjør Python-skript
-        run: python hent_taktikk.py
+        run: python -u hent_taktikk.py
 
       - name: Lagre oppdaterte CSV-filer i repoet
         run: |
