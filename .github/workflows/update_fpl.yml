@@ -2,7 +2,8 @@ name: Oppdater FPL Taktikk CSV
 
 on:
   schedule:
-    - cron: '0 5 * * 2'
+    - cron: '0 5 * * 2'  # Hver tirsdag kl. 06:00 norsk tid
+    - cron: '0 5 * * 5'  # Hver fredag kl. 06:00 norsk tid (fanger opp midtukerunder)
   workflow_dispatch:
 
 permissions:
