@@ -1,27 +1,8 @@
 import time
 import pandas as pd
-from curl_cffi import requests
+from playwright.sync_api import sync_playwright
 
-print("Henter Premier League 2026/27 terminliste og kamp-IDer fra FotMob...")
-
-session = requests.Session(impersonate="chrome124")
-headers = {
-    "Referer": "https://www.fotmob.com/",
-    "Accept": "application/json"
-}
-
-# 1. Hent ligaoversikt for Premier League (id=47) via FotMobs oppdaterte endepunkt
-league_url = "https://www.fotmob.com/api/data/leagues?id=47"
-res = session.get(league_url, headers=headers)
-res.raise_for_status()
-league_data = res.json()
-
-all_matches = league_data.get("fixtures", {}).get("allMatches", [])
-if not all_matches:
-    all_matches = league_data.get("matches", {}).get("allMatches", [])
-
-finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
-print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
+print("Starter Chromium og henter Premier League-data fra FotMob...")
 
 lag_stats = {}
 
@@ -58,27 +39,76 @@ def parse_pct(val):
         return float(s.split("(")[1].replace("%)", ""))
     return 0.0
 
-# 2. Gå gjennom hver spilte kamp og hent taktiske tall
-for match in finished_matches:
-    match_id = match["id"]
-    match_url = f"https://www.fotmob.com/api/data/matchDetails?matchId={match_id}"
-    
-    try:
-        m_res = session.get(match_url, headers=headers)
-        if m_res.status_code != 200:
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
+    context = browser.new_context(
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
+    page = context.new_page()
+
+    league_data = {}
+
+    # Fang opp JSON-svaret når nettsiden selv laster ligadataene (med gyldig x-mas header)
+    def handle_response(response):
+        if "api/data/leagues" in response.url and "id=47" in response.url and response.status == 200:
+            try:
+                league_data.update(response.json())
+            except Exception:
+                pass
+
+    page.on("response", handle_response)
+    page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="networkidle")
+    page.wait_for_timeout(2000)
+
+    all_matches = league_data.get("fixtures", {}).get("allMatches", [])
+    if not all_matches:
+        all_matches = league_data.get("matches", {}).get("allMatches", [])
+
+    finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
+    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
+
+    # Hent hver kamp ved å la nettleseren hente siden og fange opp matchDetails-svaret
+    for match in finished_matches:
+        match_id = match["id"]
+        page_url = match.get("pageUrl", "")
+        if not page_url:
             continue
-        m_data = m_res.json()
-        
-        general = m_data.get("general", {})
+
+        match_json = {}
+
+        def handle_match(response):
+            if "api/data/matchDetails" in response.url and str(match_id) in response.url and response.status == 200:
+                try:
+                    match_json.update(response.json())
+                except Exception:
+                    pass
+
+        page.on("response", handle_match)
+        try:
+            page.goto(f"https://www.fotmob.com{page_url}", wait_until="domcontentloaded", timeout=15000)
+            # Vent inntil matchDetails JSON er fanget opp (maks 4 sek)
+            for _ in range(16):
+                if match_json:
+                    break
+                page.wait_for_timeout(250)
+        except Exception as e:
+            print(f"Tidsavbrudd på kamp {match_id}: {e}")
+        finally:
+            page.remove_listener("response", handle_match)
+
+        if not match_json:
+            continue
+
+        general = match_json.get("general", {})
         h_lag = general.get("homeTeam", {}).get("name")
         a_lag = general.get("awayTeam", {}).get("name")
         if not h_lag or not a_lag:
             continue
-            
+
         init_lag(h_lag)
         init_lag(a_lag)
-        
-        stats_all = m_data.get("content", {}).get("stats", {}).get("Periods", {}).get("All", {}).get("stats", [])
+
+        stats_all = match_json.get("content", {}).get("stats", {}).get("Periods", {}).get("All", {}).get("stats", [])
         if not stats_all:
             continue
 
@@ -122,12 +152,8 @@ for match in finished_matches:
         lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
 
-        time.sleep(0.25)
+    browser.close()
 
-    except Exception as e:
-        print(f"Hoppet over kamp {match_id}: {e}")
-
-# 3. Beregn gjennomsnitt og lagre til CSV
 rader = []
 for lag, s in lag_stats.items():
     k = s["Kamper"] or 1
