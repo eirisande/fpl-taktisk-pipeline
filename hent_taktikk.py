@@ -4,18 +4,23 @@ from curl_cffi import requests
 
 print("Henter Premier League 2026/27 terminliste og kamp-IDer fra FotMob...")
 
-# Bruk curl_cffi med Chrome-imitasjon for å unngå blokkering
-session = requests.Session(impersonate="chrome120")
+session = requests.Session(impersonate="chrome124")
+headers = {
+    "Referer": "https://www.fotmob.com/",
+    "Accept": "application/json"
+}
 
-# 1. Hent ligaoversikt for Premier League (id=47)
-league_url = "https://www.fotmob.com/api/leagues?id=47"
-res = session.get(league_url)
+# 1. Hent ligaoversikt for Premier League (id=47) via FotMobs oppdaterte endepunkt
+league_url = "https://www.fotmob.com/api/data/leagues?id=47"
+res = session.get(league_url, headers=headers)
 res.raise_for_status()
 league_data = res.json()
 
-all_matches = league_data.get("matches", {}).get("allMatches", [])
-finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
+all_matches = league_data.get("fixtures", {}).get("allMatches", [])
+if not all_matches:
+    all_matches = league_data.get("matches", {}).get("allMatches", [])
 
+finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
 print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
 
 lag_stats = {}
@@ -39,7 +44,6 @@ def init_lag(navn):
             "Beroringer_IBoksen_Imot": 0
         }
 
-# Hjelpefunksjon for å trekke ut en spesifikk statistikklinje fra FotMob matchDetails
 def finn_stat(stats_grupper, nokkel):
     for gruppe in stats_grupper:
         for item in gruppe.get("stats", []):
@@ -48,13 +52,19 @@ def finn_stat(stats_grupper, nokkel):
                 return vals[0], vals[1]
     return 0, 0
 
+def parse_pct(val):
+    s = str(val)
+    if "(" in s and "%" in s:
+        return float(s.split("(")[1].replace("%)", ""))
+    return 0.0
+
 # 2. Gå gjennom hver spilte kamp og hent taktiske tall
-for idx, match in enumerate(finished_matches):
+for match in finished_matches:
     match_id = match["id"]
-    match_url = f"https://www.fotmob.com/api/matchDetails?matchId={match_id}"
+    match_url = f"https://www.fotmob.com/api/data/matchDetails?matchId={match_id}"
     
     try:
-        m_res = session.get(match_url)
+        m_res = session.get(match_url, headers=headers)
         if m_res.status_code != 200:
             continue
         m_data = m_res.json()
@@ -72,7 +82,6 @@ for idx, match in enumerate(finished_matches):
         if not stats_all:
             continue
 
-        # Trekk ut verdier [Hjemme, Borte]
         xg_h, xg_a = finn_stat(stats_all, "expected_goals")
         xg_op_h, xg_op_a = finn_stat(stats_all, "expected_goals_open_play")
         xg_sp_h, xg_sp_a = finn_stat(stats_all, "expected_goals_set_play")
@@ -80,13 +89,6 @@ for idx, match in enumerate(finished_matches):
         pass_h, pass_a = finn_stat(stats_all, "accurate_passes")
         cross_h, cross_a = finn_stat(stats_all, "accurate_crosses")
         box_h, box_a = finn_stat(stats_all, "touches_opp_box")
-
-        # Rens tallformater (f.eks. "450 (86%)" -> 86.0)
-        def parse_pct(val):
-            s = str(val)
-            if "(" in s and "%" in s:
-                return float(s.split("(")[1].replace("%)", ""))
-            return 0.0
 
         # Oppdater hjemmelag
         lag_stats[h_lag]["Kamper"] += 1
@@ -120,7 +122,6 @@ for idx, match in enumerate(finished_matches):
         lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
 
-        # Liten pause for å være snill mot API-et
         time.sleep(0.25)
 
     except Exception as e:
