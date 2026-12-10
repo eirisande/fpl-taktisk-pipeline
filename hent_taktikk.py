@@ -46,9 +46,11 @@ with sync_playwright() as p:
     )
     page = context.new_page()
 
+    # Blokker bilder, fonter og video for lynrask innlasting
+    page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4}", lambda route: route.abort())
+
     league_data = {}
 
-    # Fang opp JSON-svaret når nettsiden selv laster ligadataene (med gyldig x-mas header)
     def handle_response(response):
         if "api/data/leagues" in response.url and "id=47" in response.url and response.status == 200:
             try:
@@ -57,8 +59,17 @@ with sync_playwright() as p:
                 pass
 
     page.on("response", handle_response)
-    page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="networkidle")
-    page.wait_for_timeout(2000)
+    
+    # Bruk domcontentloaded i stedet for networkidle for å unngå timeout på annonser
+    page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="domcontentloaded", timeout=30000)
+    
+    # Vent inntil ligadataene er fanget opp (maks 15 sek)
+    for _ in range(30):
+        if league_data:
+            break
+        page.wait_for_timeout(500)
+
+    page.remove_listener("response", handle_response)
 
     all_matches = league_data.get("fixtures", {}).get("allMatches", [])
     if not all_matches:
@@ -67,8 +78,7 @@ with sync_playwright() as p:
     finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
     print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
 
-    # Hent hver kamp ved å la nettleseren hente siden og fange opp matchDetails-svaret
-    for match in finished_matches:
+    for idx, match in enumerate(finished_matches):
         match_id = match["id"]
         page_url = match.get("pageUrl", "")
         if not page_url:
@@ -86,13 +96,12 @@ with sync_playwright() as p:
         page.on("response", handle_match)
         try:
             page.goto(f"https://www.fotmob.com{page_url}", wait_until="domcontentloaded", timeout=15000)
-            # Vent inntil matchDetails JSON er fanget opp (maks 4 sek)
-            for _ in range(16):
+            for _ in range(20):
                 if match_json:
                     break
                 page.wait_for_timeout(250)
         except Exception as e:
-            print(f"Tidsavbrudd på kamp {match_id}: {e}")
+            print(f"Hoppet over kamp {match_id}: {e}")
         finally:
             page.remove_listener("response", handle_match)
 
@@ -151,6 +160,9 @@ with sync_playwright() as p:
         lag_stats[a_lag]["Innlegg_Imot"] += int(str(cross_h).split(" ")[0] or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
+
+        if (idx + 1) % 20 == 0:
+            print(f"Behandlet {idx + 1} av {len(finished_matches)} kamper...")
 
     browser.close()
 
