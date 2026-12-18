@@ -149,15 +149,22 @@ with sync_playwright() as p:
     fallback_page = context.new_page()
     fallback_page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}", lambda route: route.abort())
 
+    vist_fb_debug = False
+    
     def hent_via_nettleser(match_id, page_url):
+        nonlocal vist_fb_debug
         fanget = {}
-        full_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
+        base_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
+        full_url = f"{base_url}#{match_id}:tab=stats"
+        sett_urls = []
 
         def on_resp(response):
-            if "matchDetails" in response.url and response.status == 200:
+            url = response.url
+            if ("matchDetails" in url or "stats" in url.lower()) and response.status == 200:
+                sett_urls.append(url)
                 try:
                     data = response.json()
-                    if trekk_ut_stats(data):
+                    if isinstance(data, dict) and trekk_ut_stats(data):
                         fanget.update(data)
                 except Exception:
                     pass
@@ -165,13 +172,18 @@ with sync_playwright() as p:
         fallback_page.on("response", on_resp)
         try:
             fallback_page.goto(full_url, wait_until="domcontentloaded", timeout=25000)
-            for _ in range(16):
+            for _ in range(20):
                 if fanget:
                     break
                 fallback_page.wait_for_timeout(500)
         except Exception:
             pass
         fallback_page.remove_listener("response", on_resp)
+
+        if not fanget and not vist_fb_debug:
+            print(f"DEBUG fallback (matchId={match_id}): url={full_url}, relevante_kall={sett_urls[:5]}")
+            vist_fb_debug = True
+
         return fanget if fanget else None
 
     vellykkede = 0
