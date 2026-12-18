@@ -115,114 +115,118 @@ with sync_playwright() as p:
         all_matches = (league_data.get("matches") or {}).get("allMatches", [])
 
     finished_matches = [m for m in all_matches if (m.get("status") or {}).get("finished") is True]
-    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
+    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer med retry...")
 
     def hent_kamp_data(match):
         match_id = match["id"]
         page_url = match.get("pageUrl") or f"/match/{match_id}"
 
-        res = page.evaluate("""async (args) => {
-            // 1. Prøv API-endepunktene først
-            for (const ep of [
-                '/api/data/matchDetails?matchId=' + args.id,
-                '/api/matchDetails?matchId=' + args.id
-            ]) {
+        for forsok in range(3):
+            res = page.evaluate("""async (args) => {
+                // 1. Prøv HTML-siden med __NEXT_DATA__ direkte (raskest og mest stabil nå)
                 try {
-                    const r = await fetch(ep);
-                    if (r.ok) return { ok: true, data: await r.json(), source: ep };
-                } catch (e) {}
-            }
-            // 2. Fallback: Hent HTML-siden og les __NEXT_DATA__ uten å rendre siden
-            try {
-                const r = await fetch(args.pageUrl);
-                if (!r.ok) return { ok: false, status: r.status, source: args.pageUrl };
-                const html = await r.text();
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                const el = doc.getElementById('__NEXT_DATA__');
-                if (el) {
-                    const nextData = JSON.parse(el.textContent);
-                    const props = nextData?.props?.pageProps;
-                    if (props) return { ok: true, data: props, source: 'NEXT_DATA' };
+                    const r = await fetch(args.pageUrl);
+                    if (!r.ok) return { ok: false, status: r.status, source: args.pageUrl };
+                    const html = await r.text();
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    const el = doc.getElementById('__NEXT_DATA__');
+                    if (el) {
+                        const nextData = JSON.parse(el.textContent);
+                        const props = nextData?.props?.pageProps;
+                        if (props) return { ok: true, data: props, source: 'NEXT_DATA' };
+                    }
+                    return { ok: false, status: r.status, source: 'no_next_data' };
+                } catch (e) {
+                    return { ok: false, error: String(e), source: args.pageUrl };
                 }
-                return { ok: false, status: r.status, source: 'no_next_data' };
-            } catch (e) {
-                return { ok: false, error: String(e), source: args.pageUrl };
-            }
-        }""", {"id": match_id, "pageUrl": page_url})
+            }""", {"id": match_id, "pageUrl": page_url})
+
+            if res and res.get("ok"):
+                return res
+
+            # Pause før nytt forsøk (lengre pause ved rate-limiting)
+            time.sleep(1.2 * (forsok + 1))
 
         return res
 
     vellykkede = 0
+    feil_http = 0
+    feil_mangler_lag = 0
+    feil_mangler_stats = 0
+
     for idx, match in enumerate(finished_matches):
         res = hent_kamp_data(match)
 
         if idx == 0:
             print(f"Første kamp test: ok={res.get('ok')}, kilde={res.get('source')}, status={res.get('status')}, error={res.get('error')}")
 
-        if not res or not res.get("ok"):
-            continue
+        if res and res.get("ok"):
+            match_json = res["data"] or {}
+            general = match_json.get("general") or {}
+            h_lag = (general.get("homeTeam") or {}).get("name")
+            a_lag = (general.get("awayTeam") or {}).get("name")
 
-        match_json = res["data"] or {}
-        general = match_json.get("general") or {}
-        h_lag = (general.get("homeTeam") or {}).get("name")
-        a_lag = (general.get("awayTeam") or {}).get("name")
-        if not h_lag or not a_lag:
-            continue
+            if not h_lag or not a_lag:
+                feil_mangler_lag += 1
+            else:
+                content = match_json.get("content") or {}
+                stats = content.get("stats") or {}
+                periods = stats.get("Periods") or {}
+                all_stats = periods.get("All") or {}
+                stats_all = all_stats.get("stats") or []
 
-        init_lag(h_lag)
-        init_lag(a_lag)
+                if not stats_all:
+                    feil_mangler_stats += 1
+                else:
+                    init_lag(h_lag)
+                    init_lag(a_lag)
 
-        content = match_json.get("content") or {}
-        stats = content.get("stats") or {}
-        periods = stats.get("Periods") or {}
-        all_stats = periods.get("All") or {}
-        stats_all = all_stats.get("stats") or []
-        if not stats_all:
-            continue
+                    xg_h, xg_a = finn_stat(stats_all, "expected_goals")
+                    xg_op_h, xg_op_a = finn_stat(stats_all, "expected_goals_open_play")
+                    xg_sp_h, xg_sp_a = finn_stat(stats_all, "expected_goals_set_play")
+                    bc_h, bc_a = finn_stat(stats_all, "big_chance")
+                    pass_h, pass_a = finn_stat(stats_all, "accurate_passes")
+                    cross_h, cross_a = finn_stat(stats_all, "accurate_crosses")
+                    box_h, box_a = finn_stat(stats_all, "touches_opp_box")
 
-        xg_h, xg_a = finn_stat(stats_all, "expected_goals")
-        xg_op_h, xg_op_a = finn_stat(stats_all, "expected_goals_open_play")
-        xg_sp_h, xg_sp_a = finn_stat(stats_all, "expected_goals_set_play")
-        bc_h, bc_a = finn_stat(stats_all, "big_chance")
-        pass_h, pass_a = finn_stat(stats_all, "accurate_passes")
-        cross_h, cross_a = finn_stat(stats_all, "accurate_crosses")
-        box_h, box_a = finn_stat(stats_all, "touches_opp_box")
+                    lag_stats[h_lag]["Kamper"] += 1
+                    lag_stats[h_lag]["xG_Totalt"] += float(xg_h or 0)
+                    lag_stats[h_lag]["xGA_Totalt"] += float(xg_a or 0)
+                    lag_stats[h_lag]["xG_AapentSpill"] += float(xg_op_h or 0)
+                    lag_stats[h_lag]["xGA_AapentSpill"] += float(xg_op_a or 0)
+                    lag_stats[h_lag]["xG_Dodball"] += float(xg_sp_h or 0)
+                    lag_stats[h_lag]["xGA_Dodball"] += float(xg_sp_a or 0)
+                    lag_stats[h_lag]["Store_Sjanser_For"] += int(bc_h or 0)
+                    lag_stats[h_lag]["Store_Sjanser_Imot"] += int(bc_a or 0)
+                    lag_stats[h_lag]["Pasningsprosent_Snitt"] += parse_pct(pass_h)
+                    lag_stats[h_lag]["Innlegg_For"] += int(str(cross_h).split(" ")[0] or 0)
+                    lag_stats[h_lag]["Innlegg_Imot"] += int(str(cross_a).split(" ")[0] or 0)
+                    lag_stats[h_lag]["Beroringer_IBoksen_For"] += int(box_h or 0)
+                    lag_stats[h_lag]["Beroringer_IBoksen_Imot"] += int(box_a or 0)
 
-        lag_stats[h_lag]["Kamper"] += 1
-        lag_stats[h_lag]["xG_Totalt"] += float(xg_h or 0)
-        lag_stats[h_lag]["xGA_Totalt"] += float(xg_a or 0)
-        lag_stats[h_lag]["xG_AapentSpill"] += float(xg_op_h or 0)
-        lag_stats[h_lag]["xGA_AapentSpill"] += float(xg_op_a or 0)
-        lag_stats[h_lag]["xG_Dodball"] += float(xg_sp_h or 0)
-        lag_stats[h_lag]["xGA_Dodball"] += float(xg_sp_a or 0)
-        lag_stats[h_lag]["Store_Sjanser_For"] += int(bc_h or 0)
-        lag_stats[h_lag]["Store_Sjanser_Imot"] += int(bc_a or 0)
-        lag_stats[h_lag]["Pasningsprosent_Snitt"] += parse_pct(pass_h)
-        lag_stats[h_lag]["Innlegg_For"] += int(str(cross_h).split(" ")[0] or 0)
-        lag_stats[h_lag]["Innlegg_Imot"] += int(str(cross_a).split(" ")[0] or 0)
-        lag_stats[h_lag]["Beroringer_IBoksen_For"] += int(box_h or 0)
-        lag_stats[h_lag]["Beroringer_IBoksen_Imot"] += int(box_a or 0)
+                    lag_stats[a_lag]["Kamper"] += 1
+                    lag_stats[a_lag]["xG_Totalt"] += float(xg_a or 0)
+                    lag_stats[a_lag]["xGA_Totalt"] += float(xg_h or 0)
+                    lag_stats[a_lag]["xG_AapentSpill"] += float(xg_op_a or 0)
+                    lag_stats[a_lag]["xGA_AapentSpill"] += float(xg_op_h or 0)
+                    lag_stats[a_lag]["xG_Dodball"] += float(xg_sp_a or 0)
+                    lag_stats[a_lag]["xGA_Dodball"] += float(xg_sp_h or 0)
+                    lag_stats[a_lag]["Store_Sjanser_For"] += int(bc_a or 0)
+                    lag_stats[a_lag]["Store_Sjanser_Imot"] += int(bc_h or 0)
+                    lag_stats[a_lag]["Pasningsprosent_Snitt"] += parse_pct(pass_a)
+                    lag_stats[a_lag]["Innlegg_For"] += int(str(cross_a).split(" ")[0] or 0)
+                    lag_stats[a_lag]["Innlegg_Imot"] += int(str(cross_h).split(" ")[0] or 0)
+                    lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
+                    lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
 
-        lag_stats[a_lag]["Kamper"] += 1
-        lag_stats[a_lag]["xG_Totalt"] += float(xg_a or 0)
-        lag_stats[a_lag]["xGA_Totalt"] += float(xg_h or 0)
-        lag_stats[a_lag]["xG_AapentSpill"] += float(xg_op_a or 0)
-        lag_stats[a_lag]["xGA_AapentSpill"] += float(xg_op_h or 0)
-        lag_stats[a_lag]["xG_Dodball"] += float(xg_sp_a or 0)
-        lag_stats[a_lag]["xGA_Dodball"] += float(xg_sp_h or 0)
-        lag_stats[a_lag]["Store_Sjanser_For"] += int(bc_a or 0)
-        lag_stats[a_lag]["Store_Sjanser_Imot"] += int(bc_h or 0)
-        lag_stats[a_lag]["Pasningsprosent_Snitt"] += parse_pct(pass_a)
-        lag_stats[a_lag]["Innlegg_For"] += int(str(cross_a).split(" ")[0] or 0)
-        lag_stats[a_lag]["Innlegg_Imot"] += int(str(cross_h).split(" ")[0] or 0)
-        lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
-        lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
+                    vellykkede += 1
+        else:
+            feil_http += 1
 
-        vellykkede += 1
-        if (idx + 1) % 30 == 0:
-            print(f"Behandlet {idx + 1} av {len(finished_matches)} kamper (vellykkede: {vellykkede})...")
+        if (idx + 1) % 30 == 0 or (idx + 1) == len(finished_matches):
+            print(f"Behandlet {idx + 1} av {len(finished_matches)} (OK: {vellykkede}, HTTP/fetch-feil: {feil_http}, mangler lag: {feil_mangler_lag}, mangler stats: {feil_mangler_stats})")
 
-        time.sleep(0.1)
+        time.sleep(0.35)
 
     browser.close()
 
