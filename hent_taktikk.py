@@ -1,5 +1,6 @@
 import time
 import pandas as pd
+import json
 from playwright.sync_api import sync_playwright
 
 print("Starter Chromium og åpner FotMob...")
@@ -50,7 +51,8 @@ with sync_playwright() as p:
     league_data = {}
 
     def handle_response(response):
-        if "api/data/leagues" in response.url and "id=47" in response.url and response.status == 200:
+        url = response.url
+        if ("api/data/leagues" in url or "api/leagues" in url) and "id=47" in url and response.status == 200:
             try:
                 league_data.update(response.json())
             except Exception:
@@ -58,14 +60,56 @@ with sync_playwright() as p:
 
     page.on("response", handle_response)
     print("Laster Premier League-oversikt...")
-    page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="domcontentloaded", timeout=30000)
+    page.goto("https://www.fotmob.com/leagues/47/overview/premier-league", wait_until="domcontentloaded", timeout=45000)
 
-    for _ in range(30):
+    # 1. Vent inntil 20 sekunder på nettverkssvaret
+    for _ in range(40):
         if league_data:
             break
         page.wait_for_timeout(500)
 
     page.remove_listener("response", handle_response)
+
+    # 2. Fallback: Prøv direkte fetch() inne i nettleserfanen
+    if not league_data:
+        print("Prøver direkte fetch() for ligadata...")
+        for endpoint in ["/api/data/leagues?id=47", "/api/leagues?id=47"]:
+            fetched = page.evaluate("""async (ep) => {
+                try {
+                    const res = await fetch(ep);
+                    if (!res.ok) return null;
+                    return await res.json();
+                } catch (e) {
+                    return null;
+                }
+            }""", endpoint)
+            if fetched:
+                league_data.update(fetched)
+                break
+
+    # 3. Fallback: Les data direkte fra Next.js __NEXT_DATA__ i HTML-koden
+    if not league_data:
+        print("Prøver å lese __NEXT_DATA__ fra siden...")
+        next_data = page.evaluate("""() => {
+            const el = document.getElementById('__NEXT_DATA__');
+            if (!el) return null;
+            try {
+                return JSON.parse(el.textContent);
+            } catch (e) {
+                return null;
+            }
+        }""")
+        if next_data:
+            page_props = next_data.get("props", {}).get("pageProps", {})
+            if page_props.get("fixtures") or page_props.get("matches"):
+                league_data.update(page_props)
+
+    if not league_data:
+        print("FEIL: Fikk ikke fanget opp ligadata fra FotMob.")
+        print("Sidetittel var:", page.title())
+        print("URL var:", page.url)
+        browser.close()
+        exit(1)
 
     if not league_data:
         print("FEIL: Fikk ikke fanget opp ligadata fra FotMob.")
