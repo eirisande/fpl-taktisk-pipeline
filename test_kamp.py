@@ -21,8 +21,8 @@ with sync_playwright() as p:
     page.on("response", on_response)
 
     print("1. Åpner kampsiden...")
-    page.goto(URL, wait_until="networkidle", timeout=45000)
-    page.wait_for_timeout(2000)
+    page.goto(URL, wait_until="domcontentloaded", timeout=45000)
+    page.wait_for_timeout(5000)
 
     print("\n2. API-kall under sidelasting:")
     for status, u in api_kall:
