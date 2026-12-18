@@ -46,13 +46,20 @@ def trekk_ut_stats(match_json):
     all_stats = periods.get("All") or {}
     return all_stats.get("stats") or []
 
+def blokker_unodvendig(route):
+    url = route.request.url.lower()
+    if any(b in url for b in ["doubleclick", "googleads", "googlesyndication", "googletagmanager", "amazon-adsystem"]):
+        return route.abort()
+    return route.continue_()
+
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     context = browser.new_context(
         user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     )
     page = context.new_page()
-    page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4}", lambda route: route.abort())
+    page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}", lambda route: route.abort())
+    page.route("**/*", blokker_unodvendig)
 
     league_data = {}
 
@@ -122,6 +129,7 @@ with sync_playwright() as p:
     print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
 
     def hent_next_data(page_url):
+        clean_url = page_url.split("#")[0]
         for forsok in range(3):
             res = page.evaluate("""async (url) => {
                 try {
@@ -139,27 +147,28 @@ with sync_playwright() as p:
                 } catch (e) {
                     return { ok: false, error: String(e) };
                 }
-            }""", page_url)
+            }""", clean_url)
             if res and res.get("ok"):
                 return res
-            time.sleep(1.0 * (forsok + 1))
+            time.sleep(0.5 * (forsok + 1))
         return res
 
-    # Ny fane som kun brukes til å åpne kamper som mangler stats i __NEXT_DATA__
     fallback_page = context.new_page()
     fallback_page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}", lambda route: route.abort())
+    fallback_page.route("**/*", blokker_unodvendig)
     fb_debug = {"vist": False}
 
     def hent_via_nettleser(match_id, page_url):
         fanget = {}
-        base_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
+        clean_url = page_url.split("#")[0]
+        base_url = clean_url if clean_url.startswith("http") else f"https://www.fotmob.com{clean_url}"
         full_url = f"{base_url}#{match_id}:tab=stats"
-        sett_urls = []
+        fotmob_kall = []
 
         def on_resp(response):
             url = response.url
-            if ("matchDetails" in url or "stats" in url.lower()) and response.status == 200:
-                sett_urls.append(url)
+            if "fotmob.com" in url and ("api" in url or "matchDetails" in url or "stats" in url.lower()) and response.status == 200:
+                fotmob_kall.append(url)
                 try:
                     data = response.json()
                     if isinstance(data, dict) and trekk_ut_stats(data):
@@ -169,8 +178,8 @@ with sync_playwright() as p:
 
         fallback_page.on("response", on_resp)
         try:
-            fallback_page.goto(full_url, wait_until="domcontentloaded", timeout=25000)
-            for _ in range(20):
+            fallback_page.goto(full_url, wait_until="domcontentloaded", timeout=15000)
+            for _ in range(6):
                 if fanget:
                     break
                 fallback_page.wait_for_timeout(500)
@@ -179,7 +188,7 @@ with sync_playwright() as p:
         fallback_page.remove_listener("response", on_resp)
 
         if not fanget and not fb_debug["vist"]:
-            print(f"DEBUG fallback (matchId={match_id}): url={full_url}, relevante_kall={sett_urls[:5]}")
+            print(f"DEBUG fallback (matchId={match_id}): url={full_url}, fotmob_kall={fotmob_kall[:8]}")
             fb_debug["vist"] = True
 
         return fanget if fanget else None
@@ -202,7 +211,6 @@ with sync_playwright() as p:
         match_json = res["data"] or {}
         stats_all = trekk_ut_stats(match_json)
 
-        # Fallback: åpne kampsiden med #tab=stats i nettleserfanen hvis stats manglet i HTML
         if not stats_all:
             fb_json = hent_via_nettleser(match_id, page_url)
             if fb_json:
@@ -265,7 +273,7 @@ with sync_playwright() as p:
         if (idx + 1) % 30 == 0 or (idx + 1) == len(finished_matches):
             print(f"Behandlet {idx + 1} av {len(finished_matches)} (OK: {vellykkede}, via nettleser-fallback: {fra_browser_fallback}, HTTP-feil: {feil_http}, mangler lag: {feil_mangler_lag}, mangler stats: {feil_mangler_stats})")
 
-        time.sleep(0.2)
+        time.sleep(0.15)
 
     fallback_page.close()
     browser.close()
