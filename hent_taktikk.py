@@ -1,6 +1,5 @@
 import time
 import pandas as pd
-import json
 from playwright.sync_api import sync_playwright
 
 print("Starter Chromium og åpner FotMob...")
@@ -111,35 +110,59 @@ with sync_playwright() as p:
         browser.close()
         exit(1)
 
-    if not league_data:
-        print("FEIL: Fikk ikke fanget opp ligadata fra FotMob.")
-        browser.close()
-        exit(1)
-
     all_matches = league_data.get("fixtures", {}).get("allMatches", [])
     if not all_matches:
         all_matches = league_data.get("matches", {}).get("allMatches", [])
 
     finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
-    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer raskt...")
+    print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
 
-    # Bruk nettleserens egen fetch() inne på FotMob-siden for å slippe å laste nye sider
-    for idx, match in enumerate(finished_matches):
+    def hent_kamp_data(match):
         match_id = match["id"]
-        
-        match_json = page.evaluate("""async (id) => {
-            try {
-                const res = await fetch('/api/data/matchDetails?matchId=' + id);
-                if (!res.ok) return null;
-                return await res.json();
-            } catch (e) {
-                return null;
-            }
-        }""", match_id)
+        page_url = match.get("pageUrl") or f"/match/{match_id}"
 
-        if not match_json:
+        res = page.evaluate("""async (args) => {
+            // 1. Prøv API-endepunktene først
+            for (const ep of [
+                '/api/data/matchDetails?matchId=' + args.id,
+                '/api/matchDetails?matchId=' + args.id
+            ]) {
+                try {
+                    const r = await fetch(ep);
+                    if (r.ok) return { ok: true, data: await r.json(), source: ep };
+                } catch (e) {}
+            }
+            // 2. Fallback: Hent HTML-siden og les __NEXT_DATA__ uten å rendre siden
+            try {
+                const r = await fetch(args.pageUrl);
+                if (!r.ok) return { ok: false, status: r.status, source: args.pageUrl };
+                const html = await r.text();
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const el = doc.getElementById('__NEXT_DATA__');
+                if (el) {
+                    const nextData = JSON.parse(el.textContent);
+                    const props = nextData?.props?.pageProps;
+                    if (props) return { ok: true, data: props, source: 'NEXT_DATA' };
+                }
+                return { ok: false, status: r.status, source: 'no_next_data' };
+            } catch (e) {
+                return { ok: false, error: String(e), source: args.pageUrl };
+            }
+        }""", {"id": match_id, "pageUrl": page_url})
+
+        return res
+
+    vellykkede = 0
+    for idx, match in enumerate(finished_matches):
+        res = hent_kamp_data(match)
+
+        if idx == 0:
+            print(f"Første kamp test: ok={res.get('ok')}, kilde={res.get('source')}, status={res.get('status')}, error={res.get('error')}")
+
+        if not res or not res.get("ok"):
             continue
 
+        match_json = res["data"]
         general = match_json.get("general", {})
         h_lag = general.get("homeTeam", {}).get("name")
         a_lag = general.get("awayTeam", {}).get("name")
@@ -191,9 +214,10 @@ with sync_playwright() as p:
         lag_stats[a_lag]["Beroringer_IBoksen_For"] += int(box_a or 0)
         lag_stats[a_lag]["Beroringer_IBoksen_Imot"] += int(box_h or 0)
 
+        vellykkede += 1
         if (idx + 1) % 30 == 0:
-            print(f"Behandlet {idx + 1} av {len(finished_matches)} kamper...")
-        
+            print(f"Behandlet {idx + 1} av {len(finished_matches)} kamper (vellykkede: {vellykkede})...")
+
         time.sleep(0.1)
 
     browser.close()
@@ -218,6 +242,10 @@ for lag, s in lag_stats.items():
         "Beroringer_IBoksen_For_Snitt": round(s["Beroringer_IBoksen_For"] / k, 1),
         "Beroringer_IBoksen_Imot_Snitt": round(s["Beroringer_IBoksen_Imot"] / k, 1)
     })
+
+if not rader:
+    print("FEIL: Ingen kampdata ble hentet. Beholder eksisterende fotmob_taktikk.csv.")
+    exit(1)
 
 df = pd.DataFrame(rader).sort_values("Lag")
 df.to_csv("fotmob_taktikk.csv", index=False)
