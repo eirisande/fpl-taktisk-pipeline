@@ -148,11 +148,9 @@ with sync_playwright() as p:
     # Ny fane som kun brukes til å åpne kamper som mangler stats i __NEXT_DATA__
     fallback_page = context.new_page()
     fallback_page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}", lambda route: route.abort())
+    fb_debug = {"vist": False}
 
-    vist_fb_debug = False
-    
     def hent_via_nettleser(match_id, page_url):
-        nonlocal vist_fb_debug
         fanget = {}
         base_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
         full_url = f"{base_url}#{match_id}:tab=stats"
@@ -180,9 +178,9 @@ with sync_playwright() as p:
             pass
         fallback_page.remove_listener("response", on_resp)
 
-        if not fanget and not vist_fb_debug:
+        if not fanget and not fb_debug["vist"]:
             print(f"DEBUG fallback (matchId={match_id}): url={full_url}, relevante_kall={sett_urls[:5]}")
-            vist_fb_debug = True
+            fb_debug["vist"] = True
 
         return fanget if fanget else None
 
@@ -204,7 +202,7 @@ with sync_playwright() as p:
         match_json = res["data"] or {}
         stats_all = trekk_ut_stats(match_json)
 
-        # Fallback: åpne kampsiden i nettleserfanen hvis stats manglet i HTML
+        # Fallback: åpne kampsiden med #tab=stats i nettleserfanen hvis stats manglet i HTML
         if not stats_all:
             fb_json = hent_via_nettleser(match_id, page_url)
             if fb_json:
