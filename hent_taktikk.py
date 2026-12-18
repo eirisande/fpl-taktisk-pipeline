@@ -162,17 +162,21 @@ with sync_playwright() as p:
         if not res or not res.get("ok"):
             continue
 
-        match_json = res["data"]
-        general = match_json.get("general", {})
-        h_lag = general.get("homeTeam", {}).get("name")
-        a_lag = general.get("awayTeam", {}).get("name")
+       match_json = res["data"]
+        general = match_json.get("general") or {}
+        h_lag = (general.get("homeTeam") or {}).get("name")
+        a_lag = (general.get("awayTeam") or {}).get("name")
         if not h_lag or not a_lag:
             continue
 
         init_lag(h_lag)
         init_lag(a_lag)
 
-        stats_all = match_json.get("content", {}).get("stats", {}).get("Periods", {}).get("All", {}).get("stats", [])
+        content = match_json.get("content") or {}
+        stats = content.get("stats") or {}
+        periods = stats.get("Periods") or {}
+        all_stats = periods.get("All") or {}
+        stats_all = all_stats.get("stats") or []
         if not stats_all:
             continue
 
