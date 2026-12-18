@@ -145,26 +145,40 @@ with sync_playwright() as p:
             time.sleep(1.0 * (forsok + 1))
         return res
 
-    def hent_api_data(match_id):
-        return page.evaluate("""async (id) => {
-            for (const ep of [
-                '/api/data/matchDetails?matchId=' + id,
-                '/api/matchDetails?matchId=' + id
-            ]) {
-                try {
-                    const r = await fetch(ep);
-                    if (r.ok) return { ok: true, data: await r.json(), source: ep };
-                } catch (e) {}
-            }
-            return { ok: false };
-        }""", match_id)
+    # Ny fane som kun brukes til å åpne kamper som mangler stats i __NEXT_DATA__
+    fallback_page = context.new_page()
+    fallback_page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}", lambda route: route.abort())
+
+    def hent_via_nettleser(match_id, page_url):
+        fanget = {}
+        full_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
+
+        def on_resp(response):
+            if "matchDetails" in response.url and response.status == 200:
+                try:
+                    data = response.json()
+                    if trekk_ut_stats(data):
+                        fanget.update(data)
+                except Exception:
+                    pass
+
+        fallback_page.on("response", on_resp)
+        try:
+            fallback_page.goto(full_url, wait_until="domcontentloaded", timeout=25000)
+            for _ in range(16):
+                if fanget:
+                    break
+                fallback_page.wait_for_timeout(500)
+        except Exception:
+            pass
+        fallback_page.remove_listener("response", on_resp)
+        return fanget if fanget else None
 
     vellykkede = 0
-    fra_api_fallback = 0
+    fra_browser_fallback = 0
     feil_http = 0
     feil_mangler_lag = 0
     feil_mangler_stats = 0
-    vist_debug = False
 
     for idx, match in enumerate(finished_matches):
         match_id = match["id"]
@@ -178,16 +192,13 @@ with sync_playwright() as p:
         match_json = res["data"] or {}
         stats_all = trekk_ut_stats(match_json)
 
-        # Fallback til API hvis NEXT_DATA mangler stats for denne kampen
+        # Fallback: åpne kampsiden i nettleserfanen hvis stats manglet i HTML
         if not stats_all:
-            api_res = hent_api_data(match_id)
-            if api_res and api_res.get("ok"):
-                api_json = api_res["data"] or {}
-                api_stats = trekk_ut_stats(api_json)
-                if api_stats:
-                    match_json = api_json
-                    stats_all = api_stats
-                    fra_api_fallback += 1
+            fb_json = hent_via_nettleser(match_id, page_url)
+            if fb_json:
+                match_json = fb_json
+                stats_all = trekk_ut_stats(fb_json)
+                fra_browser_fallback += 1
 
         general = match_json.get("general") or {}
         h_lag = (general.get("homeTeam") or {}).get("name")
@@ -197,11 +208,6 @@ with sync_playwright() as p:
             feil_mangler_lag += 1
         elif not stats_all:
             feil_mangler_stats += 1
-            if not vist_debug:
-                content = match_json.get("content") or {}
-                stats_obj = content.get("stats") or {}
-                print(f"DEBUG mangler stats (matchId={match_id}, {h_lag} vs {a_lag}): content_keys={list(content.keys())}, stats_keys={list(stats_obj.keys())}")
-                vist_debug = True
         else:
             init_lag(h_lag)
             init_lag(a_lag)
@@ -247,10 +253,11 @@ with sync_playwright() as p:
             vellykkede += 1
 
         if (idx + 1) % 30 == 0 or (idx + 1) == len(finished_matches):
-            print(f"Behandlet {idx + 1} av {len(finished_matches)} (OK: {vellykkede}, via API-fallback: {fra_api_fallback}, HTTP-feil: {feil_http}, mangler lag: {feil_mangler_lag}, mangler stats: {feil_mangler_stats})")
+            print(f"Behandlet {idx + 1} av {len(finished_matches)} (OK: {vellykkede}, via nettleser-fallback: {fra_browser_fallback}, HTTP-feil: {feil_http}, mangler lag: {feil_mangler_lag}, mangler stats: {feil_mangler_stats})")
 
-        time.sleep(0.25)
+        time.sleep(0.2)
 
+    fallback_page.close()
     browser.close()
 
 rader = []
