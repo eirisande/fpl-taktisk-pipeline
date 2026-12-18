@@ -110,11 +110,11 @@ with sync_playwright() as p:
         browser.close()
         exit(1)
 
-    all_matches = league_data.get("fixtures", {}).get("allMatches", [])
+    all_matches = (league_data.get("fixtures") or {}).get("allMatches", [])
     if not all_matches:
-        all_matches = league_data.get("matches", {}).get("allMatches", [])
+        all_matches = (league_data.get("matches") or {}).get("allMatches", [])
 
-    finished_matches = [m for m in all_matches if m.get("status", {}).get("finished") is True]
+    finished_matches = [m for m in all_matches if (m.get("status") or {}).get("finished") is True]
     print(f"Fant {len(finished_matches)} ferdigspilte kamper. Henter kampdetaljer...")
 
     def hent_kamp_data(match):
@@ -162,7 +162,7 @@ with sync_playwright() as p:
         if not res or not res.get("ok"):
             continue
 
-       match_json = res["data"]
+        match_json = res["data"] or {}
         general = match_json.get("general") or {}
         h_lag = (general.get("homeTeam") or {}).get("name")
         a_lag = (general.get("awayTeam") or {}).get("name")
