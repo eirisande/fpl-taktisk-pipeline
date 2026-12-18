@@ -31,10 +31,10 @@ jobs:
       - name: Kjør Python-skript
         run: python -u hent_taktikk.py
 
-      - name: Lagre oppdaterte CSV-filer i repoet
+      - name: Lagre oppdaterte CSV-filer og cache i repoet
         run: |
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Action"
-          git add *.csv || true
+          git add *.csv kamper_cache.json || true
           git commit -m "Oppdatert FPL taktiske data" || exit 0
           git push
